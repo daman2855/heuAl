@@ -3,24 +3,24 @@ name: Build HeuKey Dylib
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Compile
         run: |
-          python3 - << EOF
-          p = "Tweak.mm"
-          s = open(p).read().replace("\u300c", "[").replace("\u300d", "]")
-          open(p, "w").write(s)
-          EOF
+          sudo apt-get update && sudo apt-get install -y clang lld unzip curl
+          curl -sL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o ldid && chmod +x ldid
+          curl -sL https://github.com/theos/sdks/archive/refs/heads/master.zip -o sdk.zip && unzip -q sdk.zip
+          SDK=$(ls -d sdks-master/iPhoneOS*.sdk | sort -V | tail -n 1)
+          python3 -c 's=open("Tweak.mm").read().replace("\u300c","[").replace("\u300d","]");open("Tweak.mm","w").write(s)'
           mkdir -p output
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -framework UIKit -framework Foundation -install_name @rpath/HeuKey.dylib Tweak.mm -o output/HeuKey.dylib
-          codesign --force --sign - output/HeuKey.dylib
+          clang -x objective-c --target=arm64-apple-ios14.0 -isysroot "$SDK" -fuse-ld=lld -dynamiclib -fobjc-arc -framework UIKit -framework Foundation -Wl,-install_name,@rpath/HeuKey.dylib Tweak.mm -o output/HeuKey.dylib
+          ./ldid -S output/HeuKey.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: HeuKey-dylib
