@@ -1,0 +1,37 @@
+name: Build HeuKey Dylib
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ldid & Setup Theos
+        run: |
+          brew install ldid
+          git clone --recursive https://github.com/theos/theos.git $HOME/theos
+          mkdir -p $HOME/theos/sdks
+          curl -L https://github.com/theos/sdks/archive/refs/heads/master.zip -o /tmp/sdks.zip
+          unzip -q /tmp/sdks.zip -d /tmp/sdks_extracted
+          mv /tmp/sdks_extracted/sdks-master/*.sdk $HOME/theos/sdks/
+
+      - name: Build Dylib
+        env:
+          THEOS: ${{ runner.home }}/theos
+        run: |
+          make FINALPACKAGE=1
+          mkdir -p output
+          find .theos/obj -name "*.dylib" -exec cp {} output/ \;
+          ls -lh output/
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HeuKey-dylib
+          path: output/*.dylib
