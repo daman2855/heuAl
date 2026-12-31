@@ -9,29 +9,154 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install ldid & Setup Theos
+      - name: Write Source
         run: |
-          brew install ldid
-          git clone --recursive https://github.com/theos/theos.git $HOME/theos
-          mkdir -p $HOME/theos/sdks
-          curl -L https://github.com/theos/sdks/archive/refs/heads/master.zip -o /tmp/sdks.zip
-          unzip -q /tmp/sdks.zip -d /tmp/sdks_extracted
-          mv /tmp/sdks_extracted/sdks-master/*.sdk $HOME/theos/sdks/
+          cat << 'EOF' > Tweak.mm
+          #import <UIKit/UIKit.h>
+          #import <Foundation/Foundation.h>
 
-      - name: Build Dylib
-        env:
-          THEOS: ${{ runner.home }}/theos
+          __attribute__((used, section("__DATA,__data"))) static char kVerifyUrlBuf[128] = "HEU_VERIFY_URL_PLACEHOLDER";
+          __attribute__((used, section("__DATA,__data"))) static char kAppIdBuf[64]      = "HEU_APP_ID_PLACEHOLDER";
+
+          static NSString *const kSavedKeyPref = @"HEU_SAVED_LICENSE_KEY";
+
+          static UIViewController *TopViewController(void) {
+              UIWindow *keyWin = nil;
+              for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                  if (scene.activationState == UISceneActivationStateForegroundActive &&
+                      [scene isKindOfClass:[UIWindowScene class]]) {
+                      UIWindowScene *ws = (UIWindowScene *)scene;
+                      for (UIWindow *w in ws.windows) {
+                          if (w.isKeyWindow) { keyWin = w; break; }
+                      }
+                      if (!keyWin) keyWin = ws.windows.firstObject;
+                      if (keyWin) break;
+                  }
+              }
+              if (!keyWin) {
+                  for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                      if (w.isKeyWindow) { keyWin = w; break; }
+                  }
+                  if (!keyWin) keyWin = UIApplication.sharedApplication.windows.firstObject;
+              }
+              UIViewController *vc = keyWin.rootViewController;
+              while (vc.presentedViewController) {
+                  vc = vc.presentedViewController;
+              }
+              return vc;
+          }
+
+          static void ShowKeyDialog(NSString *statusMsg);
+
+          static void VerifyKeyWithServer(NSString *inputKey) {
+              NSString *verifyUrl = [NSString stringWithUTF8String:kVerifyUrlBuf];
+              NSString *appId     = [NSString stringWithUTF8String:kAppIdBuf];
+
+              if ([verifyUrl hasPrefix:@"HEU_VERIFY_URL"] || verifyUrl.length < 10) {
+                  ShowKeyDialog(@"Chưa cấu hình máy chủ Key cho bản mod này.");
+                  return;
+              }
+
+              NSString *hwid = UIDevice.currentDevice.identifierForVendor.UUIDString ?: @"UNKNOWN-IOS";
+              NSDictionary *payload = @{
+                  @"app_id": appId,
+                  @"key": inputKey,
+                  @"hwid": hwid
+              };
+
+              NSData *bodyData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+              NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:verifyUrl]];
+              req.HTTPMethod = @"POST";
+              [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+              req.HTTPBody = bodyData;
+              req.timeoutInterval = 15.0;
+
+              NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      if (err || !data) {
+                          ShowKeyDialog(@"Không kết nối được tới máy chủ Key. Kiểm tra mạng và thử lại.");
+                          return;
+                      }
+                      NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                      BOOL ok = [json[@"ok"] boolValue];
+                      NSString *msg = json[@"message"] ?: @"Key không hợp lệ hoặc đã hết hạn.";
+                      if (ok) {
+                          [NSUserDefaults.standardUserDefaults setObject:inputKey forKey:kSavedKeyPref];
+                          [NSUserDefaults.standardUserDefaults synchronize];
+                      } else {
+                          [NSUserDefaults.standardUserDefaults removeObjectForKey:kSavedKeyPref];
+                          ShowKeyDialog(msg);
+                      }
+                  });
+              }];
+              [task resume];
+          }
+
+          static void ShowKeyDialog(NSString *statusMsg) {
+              UIViewController *vc = TopViewController();
+              if (!vc) {
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                      ShowKeyDialog(statusMsg);
+                  });
+                  return;
+              }
+
+              NSString *msg = statusMsg.length > 0 ? statusMsg : @"Nhập Key kích hoạt để tiếp tục:";
+              UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Kích Hoạt Bản Quyền"
+                                                                             message:msg
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+              alert.view.tintColor = [UIColor colorWithRed:1.0 green:0.118 blue:0.22 alpha:1.0];
+
+              [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                  tf.placeholder = @"HEU-XXXX-XXXX-XXXX";
+                  tf.text = [NSUserDefaults.standardUserDefaults stringForKey:kSavedKeyPref];
+                  tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+                  tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+              }];
+
+              UIAlertAction *btn = [UIAlertAction actionWithTitle:@"Xác Nhận Key"
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(UIAlertAction *action) {
+                  NSString *k = [alert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+                  if (k.length == 0) {
+                      ShowKeyDialog(@"Vui lòng không để trống Key!");
+                  } else {
+                      VerifyKeyWithServer(k);
+                  }
+              }];
+
+              [alert addAction:btn];
+              [vc presentViewController:alert animated:YES completion:nil];
+          }
+
+          __attribute__((constructor))
+          static void HeuKeyInit(void) {
+              [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                              object:nil
+                                                               queue:NSOperationQueue.mainQueue
+                                                          usingBlock:^(NSNotification *note) {
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                      NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:kSavedKeyPref];
+                      if (saved.length > 0) {
+                          VerifyKeyWithServer(saved);
+                      } else {
+                          ShowKeyDialog(nil);
+                      }
+                  });
+              }];
+          }
+          EOF
+
+      - name: Compile Dylib
         run: |
-          make FINALPACKAGE=1
           mkdir -p output
-          find .theos/obj -name "*.dylib" -exec cp {} output/ \;
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -framework UIKit -framework Foundation -install_name @rpath/HeuKey.dylib Tweak.mm -o output/HeuKey.dylib
+          codesign --force --sign - output/HeuKey.dylib
           ls -lh output/
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: HeuKey-dylib
-          path: output/*.dylib
+          path: output/HeuKey.dylib
